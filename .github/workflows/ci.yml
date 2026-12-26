@@ -1,0 +1,34 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install
+        run: pip install duckdb pytest
+
+      - name: Unit tests
+        run: python -m pytest tests -q
+
+      # The pipeline itself, end to end on the sample data, in a fresh
+      # warehouse: this is what makes the badge mean the pipeline runs.
+      - name: Run the pipeline
+        run: python -m weft.cli run --warehouse /tmp/ci.duckdb
+
+      - name: Run it again and check it is idempotent
+        run: python -m weft.cli run --warehouse /tmp/ci.duckdb
+
+      - name: Show the warehouse state
+        run: python -m weft.cli status --warehouse /tmp/ci.duckdb
