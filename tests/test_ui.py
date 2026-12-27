@@ -2,7 +2,7 @@ import pathlib
 
 import pytest
 
-from weft.ui import WeftAppState
+from weft.ui import WeftAppState, _strip_sql_comments
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -81,13 +81,26 @@ def test_ui_sql_workbench_is_read_only(app):
     assert res["columns"] == ["n"]
     assert res["rows"] == [[262]]
 
+    literal_res = app.action_query(
+        {"sql": "SELECT '--' AS line_marker, '/* body */' AS block_marker"}
+    )
+    assert literal_res["rows"] == [["--", "/* body */"]]
+
     with pytest.raises(ValueError, match="read-only"):
         app.action_query({"sql": "DROP TABLE main.fct_trips"})
     with pytest.raises(ValueError, match="single SQL statement"):
         app.action_query({"sql": "SELECT 1; SELECT 2"})
+    with pytest.raises(ValueError, match="single SQL statement"):
+        app.action_query({"sql": "SELECT 1 -- ; DROP TABLE main.fct_trips"})
 
     # Confirm table intact
     assert app.get_overview()["reconciliation"]["clean"] == 262
+
+
+def test_strip_sql_comments_preserves_quoted_markers():
+    sql = "SELECT '--', 'can''t /* split */', \"name--part\", $$-- /* text */$$"
+    assert _strip_sql_comments(sql) == sql
+    assert _strip_sql_comments("SELECT 1 /* comment */ + 1 -- trailing\n") == "SELECT 1  + 1"
 
 
 def test_ui_simulations_do_not_mutate_warehouse(app):

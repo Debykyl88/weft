@@ -66,10 +66,102 @@ def _rows_as_lists(cursor: duckdb.DuckDBPyConnection) -> tuple[list[str], list[l
 
 
 def _strip_sql_comments(sql: str) -> str:
-    # Remove single-line -- comments and /* */ block comments for read-only check.
-    sql = re.sub(r"--[^\n]*", "", sql)
-    sql = re.sub(r"/\*.*?\*/", "", sql, flags=re.DOTALL)
-    return sql.strip()
+    """Remove SQL comments without changing quoted string or identifier text."""
+    result: list[str] = []
+    i = 0
+    state = "normal"
+    dollar_quote = ""
+    block_depth = 0
+
+    while i < len(sql):
+        if state == "normal":
+            if sql.startswith("--", i):
+                state = "line_comment"
+                i += 2
+            elif sql.startswith("/*", i):
+                state = "block_comment"
+                block_depth = 1
+                i += 2
+            elif sql[i] == "'":
+                state = "single_quote"
+                result.append(sql[i])
+                i += 1
+            elif sql[i] == '"':
+                state = "double_quote"
+                result.append(sql[i])
+                i += 1
+            elif sql[i] == "$":
+                match = re.match(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$", sql[i:])
+                if match:
+                    dollar_quote = match.group(0)
+                    state = "dollar_quote"
+                    result.append(dollar_quote)
+                    i += len(dollar_quote)
+                else:
+                    result.append(sql[i])
+                    i += 1
+            else:
+                result.append(sql[i])
+                i += 1
+        elif state == "single_quote":
+            result.append(sql[i])
+            if sql.startswith("''", i):
+                result.append(sql[i + 1])
+                i += 2
+            elif sql[i] == "'":
+                state = "normal"
+                i += 1
+            else:
+                i += 1
+        elif state == "double_quote":
+            result.append(sql[i])
+            if sql.startswith('""', i):
+                result.append(sql[i + 1])
+                i += 2
+            elif sql[i] == '"':
+                state = "normal"
+                i += 1
+            else:
+                i += 1
+        elif state == "dollar_quote":
+            if sql.startswith(dollar_quote, i):
+                result.append(dollar_quote)
+                i += len(dollar_quote)
+                state = "normal"
+            else:
+                result.append(sql[i])
+                i += 1
+        elif state == "line_comment":
+            if sql[i] == ";":
+                # Keep the statement separator so the single-statement guard
+                # still rejects a second statement hidden in a comment.
+                line_end = i
+                while line_end < len(sql) and sql[line_end] not in "\r\n":
+                    line_end += 1
+                result.append(sql[i:line_end])
+                i = line_end
+                continue
+            if sql[i] in "\r\n":
+                result.append(sql[i])
+                state = "normal"
+            i += 1
+        else:  # block_comment
+            if sql.startswith("/*", i):
+                block_depth += 1
+                i += 2
+            elif sql.startswith("*/", i):
+                block_depth -= 1
+                i += 2
+                if block_depth == 0:
+                    state = "normal"
+            else:
+                if sql[i] in "\r\n":
+                    result.append(sql[i])
+                elif sql[i] == ";":
+                    result.append(";")
+                i += 1
+
+    return "".join(result).strip()
 
 
 def _parse_model_descriptions(models_dir: pathlib.Path) -> dict[str, str]:
