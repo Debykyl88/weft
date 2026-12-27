@@ -29,10 +29,11 @@ class CheckResult:
     name: str
     description: str
     failures: int
+    error: str | None = None
 
     @property
     def ok(self) -> bool:
-        return self.failures == 0
+        return self.error is None and self.failures == 0
 
 
 def discover(checks_dir: str | pathlib.Path) -> list[Check]:
@@ -63,6 +64,7 @@ def run(con: duckdb.DuckDBPyConnection, checks_dir: str | pathlib.Path) -> list[
         try:
             rows = con.execute(check.sql).fetchall()
         except Exception as exc:  # noqa: BLE001 - a check that cannot run has failed
-            raise RuntimeError(f"check {check.name} could not run: {exc}") from exc
-        results.append(CheckResult(check.name, check.description, len(rows)))
+            results.append(CheckResult(check.name, check.description, 0, error=str(exc)))
+        else:
+            results.append(CheckResult(check.name, check.description, len(rows)))
     return results

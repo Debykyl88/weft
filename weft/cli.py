@@ -40,7 +40,10 @@ def cmd_check(args: argparse.Namespace) -> int:
     results = checks_mod.run(con, args.checks)
     failed = 0
     for result in results:
-        status = "ok" if result.ok else f"FAILED ({result.failures} rows)"
+        if result.error is not None:
+            status = f"FAILED: {result.error}"
+        else:
+            status = "ok" if result.ok else f"FAILED ({result.failures} rows)"
         print(f"{result.name:<28} {status}")
         if not result.ok:
             failed += 1
@@ -56,7 +59,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         failed = [c for c in check_results if not c.ok]
         if failed:
             details = "; ".join(
-                f"{c.name} ({c.failures} rows) {c.description}" for c in failed
+                f"check {c.name} could not run: {c.error}"
+                if c.error is not None
+                else f"{c.name} ({c.failures} rows) {c.description}"
+                for c in failed
             )
             raise RuntimeError(details)
         return check_results
