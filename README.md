@@ -4,12 +4,12 @@
 
 **A local, zero-cloud ELT pipeline and interactive workbench over DuckDB.**
 
-Typed idempotent CSV loads · SQL model DAG · Quarantine instead of dropping · Zero-row data checks · Explicit retries · Built-in web UI
+Typed CSV loads · SQL model DAG · Quarantine · Zero-row checks · Retries · Built-in web UI
 
 [![CI](https://github.com/Tuhin-SnapD/weft/actions/workflows/ci.yml/badge.svg)](https://github.com/Tuhin-SnapD/weft/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-%3E%3D3.10-3776ab?logo=python&logoColor=white)
-![DuckDB](https://img.shields.io/badge/DuckDB-%3E%3D1.0-fff000?logo=duckdb&logoColor=black)
-![Zero Cloud](https://img.shields.io/badge/runtime-local%20%7C%20zero%20JS%20build-14b8a6)
+![DuckDB](https://img.shields.io/badge/duckdb-%3E%3D1.0-FFF000?logo=duckdb&logoColor=black)
+![Runtime](https://img.shields.io/badge/runtime-local_zero--build-14b8a6)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 <br />
