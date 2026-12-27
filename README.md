@@ -14,6 +14,8 @@ Typed CSV loads · SQL model DAG · Quarantine · Zero-row checks · Retries · 
 
 <br />
 
+![weft run and weft check in a terminal](docs/demo.gif)
+
 ![weft ELT Pipeline Workbench — Overview](docs/ui-overview.png)
 
 </div>
