@@ -2,5 +2,10 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .venv/
+*.egg-info/
+build/
+dist/
 *.duckdb
 *.duckdb.wal
+.DS_Store
+Thumbs.db

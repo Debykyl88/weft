@@ -17,6 +17,8 @@ import duckdb
 
 from .warehouse import META_SCHEMA, RAW_SCHEMA
 
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
 
 @dataclass(frozen=True)
 class Source:
@@ -59,7 +61,7 @@ class LoadResult:
 
 TRIPS = Source(
     table="trips",
-    path=pathlib.Path("data/trips_sample.csv"),
+    path=ROOT / "data" / "trips_sample.csv",
     types={
         "VendorID": "INTEGER",
         "tpep_pickup_datetime": "TIMESTAMP",
@@ -92,7 +94,7 @@ TRIPS = Source(
 
 ZONES = Source(
     table="zones",
-    path=pathlib.Path("data/taxi_zone_lookup.csv"),
+    path=ROOT / "data" / "taxi_zone_lookup.csv",
     types={
         "locationid": "INTEGER",
         "borough": "VARCHAR",

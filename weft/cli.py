@@ -51,10 +51,20 @@ def cmd_run(args: argparse.Namespace) -> int:
     """The whole pipeline as one retrying run, with every attempt logged."""
     con = _connect(args)
     select = set(args.select) if args.select else None
+    def _run_checks():
+        check_results = checks_mod.run(con, args.checks)
+        failed = [c for c in check_results if not c.ok]
+        if failed:
+            details = "; ".join(
+                f"{c.name} ({c.failures} rows) {c.description}" for c in failed
+            )
+            raise RuntimeError(details)
+        return check_results
+
     tasks = [
         Task("ingest", lambda: ingest_mod.load_all(con, force=args.force), retries=args.retries),
         Task("build", lambda: models_mod.build(con, args.models, select), retries=args.retries, depends=("ingest",)),
-        Task("check", lambda: checks_mod.run(con, args.checks), retries=0, depends=("build",)),
+        Task("check", _run_checks, retries=0, depends=("build",)),
     ]
     try:
         results = run_tasks(con, tasks)
@@ -64,10 +74,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     for result in results:
         print(f"{result.name:<8} {result.seconds:>6.2f}s  attempts={result.attempts}")
-    failed = [c for c in results[-1].value if not c.ok]
-    for check in failed:
-        print(f"  check failed: {check.name} ({check.failures} rows) {check.description}", file=sys.stderr)
-    return 1 if failed else 0
+    return 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -85,40 +92,70 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def _common() -> argparse.ArgumentParser:
+def cmd_ui(args: argparse.Namespace) -> int:
+    from . import ui as ui_mod
+
+    ui_mod.serve(
+        warehouse=args.warehouse,
+        models_dir=args.models,
+        checks_dir=args.checks,
+        host=args.host,
+        port=args.port,
+        open_browser=not args.no_browser,
+    )
+    return 0
+
+
+def _common(*, suppress_defaults: bool = False) -> argparse.ArgumentParser:
     """The options every subcommand takes, so they work before or after it."""
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--warehouse", default="weft.duckdb", help="path to the DuckDB file")
-    common.add_argument("--models", default=str(ROOT / "models"), help="directory of model SQL")
-    common.add_argument("--checks", default=str(ROOT / "checks"), help="directory of check SQL")
+    warehouse_default = argparse.SUPPRESS if suppress_defaults else "weft.duckdb"
+    models_default = argparse.SUPPRESS if suppress_defaults else str(ROOT / "models")
+    checks_default = argparse.SUPPRESS if suppress_defaults else str(ROOT / "checks")
+    common.add_argument(
+        "--warehouse", default=warehouse_default, help="path to the DuckDB file (default: weft.duckdb)"
+    )
+    common.add_argument(
+        "--models", default=models_default, help="directory of model SQL (default: models/)"
+    )
+    common.add_argument(
+        "--checks", default=checks_default, help="directory of check SQL (default: checks/)"
+    )
     return common
 
 
 def build_parser() -> argparse.ArgumentParser:
+    sub_common = _common(suppress_defaults=True)
     parser = argparse.ArgumentParser(
         prog="weft", description="a small ELT pipeline over trip data", parents=[_common()]
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("ingest", parents=[_common()], help="load the CSVs into the raw schema")
+    p = sub.add_parser("ingest", parents=[sub_common], help="load the CSVs into the raw schema")
     p.add_argument("--force", action="store_true", help="reload even if the file is unchanged")
     p.set_defaults(func=cmd_ingest)
 
-    p = sub.add_parser("build", parents=[_common()], help="run the SQL models in dependency order")
-    p.add_argument("--select", nargs="*", help="rebuild these models and what depends on them")
+    p = sub.add_parser("build", parents=[sub_common], help="run the SQL models in dependency order")
+    p.add_argument("--select", nargs="*", help="rebuild these models and what they depend on")
     p.set_defaults(func=cmd_build)
 
-    p = sub.add_parser("check", parents=[_common()], help="run the data checks")
+    p = sub.add_parser("check", parents=[sub_common], help="run the data checks")
     p.set_defaults(func=cmd_check)
 
-    p = sub.add_parser("run", parents=[_common()], help="ingest, build and check as one retrying run")
+    p = sub.add_parser("run", parents=[sub_common], help="ingest, build and check as one retrying run")
     p.add_argument("--force", action="store_true")
-    p.add_argument("--select", nargs="*")
+    p.add_argument("--select", nargs="*", help="rebuild these models and what they depend on")
     p.add_argument("--retries", type=int, default=2, help="retries per task on failure")
     p.set_defaults(func=cmd_run)
 
-    p = sub.add_parser("status", parents=[_common()], help="what has been loaded and how recent runs went")
+    p = sub.add_parser("status", parents=[sub_common], help="what has been loaded and how recent runs went")
     p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("ui", parents=[sub_common], help="start the local web UI workbench")
+    p.add_argument("--host", default="127.0.0.1", help="host to bind (default: 127.0.0.1)")
+    p.add_argument("--port", type=int, default=8765, help="port to listen on (default: 8765)")
+    p.add_argument("--no-browser", action="store_true", help="do not open a browser automatically")
+    p.set_defaults(func=cmd_ui)
     return parser
 
 

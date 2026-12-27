@@ -1,103 +1,244 @@
+<div align="center">
+
 # weft
 
-A small ELT pipeline over trip data, runnable with one command and no cloud
-account. It loads CSV files into a DuckDB warehouse with typed, idempotent
-loads, builds SQL models in dependency order, quarantines rows that break a
-quality rule, and runs data checks that fail the pipeline.
+**A local, zero-cloud ELT pipeline and interactive workbench over DuckDB.**
 
+Typed idempotent CSV loads · SQL model DAG · Quarantine instead of dropping · Zero-row data checks · Explicit retries · Built-in web UI
+
+[![CI](https://github.com/Tuhin-SnapD/weft/actions/workflows/ci.yml/badge.svg)](https://github.com/Tuhin-SnapD/weft/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-%3E%3D3.10-3776ab?logo=python&logoColor=white)
+![DuckDB](https://img.shields.io/badge/DuckDB-%3E%3D1.0-fff000?logo=duckdb&logoColor=black)
+![Zero Cloud](https://img.shields.io/badge/runtime-local%20%7C%20zero%20JS%20build-14b8a6)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+<br />
+
+![weft ELT Pipeline Workbench — Overview](docs/ui-overview.png)
+
+</div>
+
+---
+
+`weft` turns raw CSV trip data into tested analytics marts inside a single DuckDB file — runnable with one command, no cloud account, and no external scheduler. It ships with both a **CLI** and a **zero-dependency local web UI** so you can run, inspect, query, and safely break-test every stage of the pipeline.
+
+## Highlights
+
+- **Idempotent by content, not filename.** `meta.loads` stores each source file's SHA-256 hash; rerunning unchanged bytes is a no-op unless `--force` is passed.
+- **Honest ingestion with reject tables.** Every CSV is read as text (`all_varchar=true`), cast via `TRY_CAST`, and split into `raw.<table>` and `raw.<table>__rejected` with the exact uncastable column named in `reject_reason`.
+- **Plain SQL model DAG.** Models in `models/*.sql` declare `-- depends:` headers; execution order is computed topologically, cycles and missing dependencies are refused, and `--select` rebuilds only a model and its upstream dependencies.
+- **Quarantine instead of dropping.** Quality rules route bad trips to `main.trips_quarantine` with a rule name. A reconciliation check asserts `staged = clean + quarantined`, so rows can never vanish silently.
+- **Checks are SQL that must find nothing.** Each file in `checks/*.sql` returns the offending rows. A failure prints and displays the actual bad rows, not just a boolean.
+- **Explicit retries & run history.** Tasks run with a configurable retry budget and exponential backoff. Every run logs status, attempt count, timing, and error details to `meta.runs`.
+- **Zero-dependency Web UI.** Built on Python's stdlib `ThreadingHTTPServer` and offline vanilla HTML/CSS/JS (dark & light themes, custom SVG DAG and charts, no Node/npm build step).
+
+## Quick Start
+
+### macOS / Linux
+
+```bash
+git clone https://github.com/Tuhin-SnapD/weft.git
+cd weft
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+
+# Run the pipeline end-to-end and inspect warehouse state
+weft run
+weft status
+
+# Launch the interactive web UI workbench
+weft ui
 ```
-$ python -m weft.cli run
-ingest     0.19s  attempts=1
+
+### Windows (PowerShell)
+
+```powershell
+git clone https://github.com/Tuhin-SnapD/weft.git
+cd weft
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+
+# Run the pipeline end-to-end and inspect warehouse state
+.\.venv\Scripts\weft.exe run
+.\.venv\Scripts\weft.exe status
+
+# Launch the interactive web UI workbench
+.\.venv\Scripts\weft.exe ui
+```
+
+Then open **http://127.0.0.1:8765**.
+
+```console
+$ weft run
+ingest     0.16s  attempts=1
 build      0.01s  attempts=1
+check      0.02s  attempts=1
+
+$ weft run          # second run skips unchanged CSVs
+ingest     0.00s  attempts=1
+build      0.02s  attempts=1
 check      0.01s  attempts=1
 ```
 
-## What it does
+## Architecture
 
-| Command | What happens |
+```mermaid
+flowchart LR
+    CSV["CSV Sources<br/>data/*.csv"] --> SHA{"SHA-256 Gate<br/>meta.loads"}
+    SHA -- "new / changed / --force" --> RAW["raw.trips / raw.zones<br/>TRY_CAST"]
+    SHA -- "unchanged" --> SKIP["No-op (skipped)"]
+    RAW -- "cast failed" --> REJ["raw.*__rejected<br/>+ reject_reason"]
+    RAW --> STG["main.stg_trips"]
+    RAW --> ZON["main.dim_zones"]
+    STG --> Q["main.trips_quarantine<br/>quality rules"]
+    STG --> FCT["main.fct_trips"]
+    ZON --> FCT
+    Q --> FCT
+    FCT --> AGG["main.agg_borough_hourly"]
+    FCT --> CHK["SQL Checks<br/>checks/*.sql (0 rows = pass)"]
+    Q --> CHK
+    CHK --> LOG["meta.runs<br/>attempts · status · detail"]
+```
+
+## Web UI Workbench
+
+Start the workbench anytime with `weft ui --warehouse weft.duckdb --port 8765`. It exposes all pipeline operations directly over the existing Python modules through a thread-safe JSON API.
+
+| View | What you can do |
 | --- | --- |
-| `ingest` | reads each CSV as text, casts with `TRY_CAST`, writes a clean table and a rejected table with the reason each row was dropped, and records the file's SHA-256 so a rerun is a no-op |
-| `build` | runs every SQL model in `models/` in dependency order, replacing its table |
-| `check` | runs every SQL check in `checks/`; a check passes when it returns no rows |
-| `run` | the three above as one run, with retries and every attempt logged |
-| `status` | what has been loaded, and how the last runs went |
+| **Overview** | Interactive 5-stage pipeline flow, KPI summary cards, live row reconciliation bar (`staged = clean + quarantined`), borough revenue chart, recent task runs, tables, and check status. |
+| **Ingest & Idempotency** | Compare disk vs `meta.loads` SHA-256 hashes, run **Ingest** or **Force Reload** per source, inspect clean/rejected/schema tabs, and test single CSV rows in an in-memory **`TRY_CAST` & Rejection Sandbox**. |
+| **Model DAG** | Explore the dynamic SVG dependency graph parsed from `models/*.sql`, highlight upstream/downstream lineage, read syntax-highlighted SQL, preview rows, and trigger **`Build --select <model>`**. |
+| **Quarantine** | Filter quarantined trips by rule (`duration_over_six_hours`, `negative_total`), inspect highlighted offending metrics, verify reconciliation, and view `models/trips_quarantine.sql`. |
+| **Data Checks** | Inspect and re-run every SQL check with offending rows, plus run a **Break-a-Check Sandbox** that injects bad rows inside a rolled-back transaction (`negative_total`, `unknown_zone`, `over_duration`). |
+| **Analytics & Marts** | Offline SVG charts (trips & revenue by borough, hourly demand filterable by borough, duration and fare histograms, top 10 zones), `main.agg_borough_hourly`, and a searchable/sortable/paginated `main.fct_trips` explorer. |
+| **Runs & Retries** | Review `meta.runs` grouped by `run_id` with duration, attempt counts, and error details, plus run an isolated **Retry & Exponential Backoff Simulator**. |
+| **SQL Console** | Run read-only DuckDB queries (`SELECT`, `WITH`, `DESCRIBE`, `SHOW`, `SUMMARIZE`, `EXPLAIN`, `PRAGMA`) inside a rolled-back transaction with schema browser and one-click presets. |
 
-## Evidence
+### Screenshots
 
-On the 266-row sample that ships in `data/`:
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/ui-ingest.png" alt="Ingest and Idempotency view" /><br />
+      <sub><b>Ingest &amp; Idempotency</b> — SHA-256 gating, raw preview, and in-memory <code>TRY_CAST</code> sandbox</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/ui-models.png" alt="Model DAG view" /><br />
+      <sub><b>Model DAG</b> — dynamic lineage, upstream <code>--select</code> highlighting, SQL &amp; preview</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/ui-quarantine.png" alt="Quarantine view" /><br />
+      <sub><b>Quarantine</b> — isolated rule violations with highlighted metrics and rule SQL</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/ui-checks.png" alt="Data Checks Break-a-Check Sandbox" /><br />
+      <sub><b>Data Checks</b> — offending-row assertions with rolled-back Break-a-Check sandbox</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/ui-analytics.png" alt="Analytics and Marts view" width="90%" /><br />
+      <sub><b>Analytics &amp; Marts</b> — offline SVG charts, <code>agg_borough_hourly</code>, and searchable <code>fct_trips</code> explorer</sub>
+    </td>
+  </tr>
+</table>
 
-- 266 rows staged, 262 clean, 4 quarantined: 3 trips lasting over six hours and
-  1 with a negative total.
-- The zone dimension has 265 rows; the fact table resolves both ends of every
-  trip to a known zone.
-- The borough/hour mart has 10 rows; Manhattan accounts for 221 trips and
-  $4,173.78 of the $5,619.85 in the sample.
-- A second `run` changes nothing: the ingest is skipped and the fact table still
-  holds 262 rows.
+## CLI Reference
 
+Common options work **before or after** any subcommand:
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--warehouse` | `weft.duckdb` | Path to the DuckDB warehouse file |
+| `--models` | `models/` | Directory containing model SQL files |
+| `--checks` | `checks/` | Directory containing check SQL files |
+
+| Command | Description |
+| --- | --- |
+| `weft ingest [--force]` | Read CSVs as text, cast via `TRY_CAST`, write clean + `__rejected` tables, record SHA-256 in `meta.loads` |
+| `weft build [--select MODEL ...]` | Run SQL models in topological order; `--select` rebuilds only the named models and what they depend on |
+| `weft check` | Run all SQL checks in `checks/`; exits `1` if any check returns rows |
+| `weft run [--force] [--select ...] [--retries N]` | Run `ingest → build → check` as one orchestrated run with retries (default `2`) logged to `meta.runs` |
+| `weft status` | Print loaded sources from `meta.loads` and recent task runs from `meta.runs` |
+| `weft ui [--host H] [--port P] [--no-browser]` | Start the local web UI workbench (default `127.0.0.1:8765`) |
+
+## Verified Sample Data Evidence
+
+On the 266-row sample dataset shipped in `data/`:
+
+- **266** rows staged, **262** clean (`main.fct_trips`), **4** quarantined (`main.trips_quarantine`): 3 trips lasting over six hours (`duration_over_six_hours`) and 1 with a negative total (`negative_total`).
+- **0** rows rejected at load time across both `trips` (266) and `zones` (265).
+- **265** rows in `main.dim_zones`; every trip resolves both pickup and dropoff location IDs to a known zone.
+- **10** rows in `main.agg_borough_hourly`; Manhattan accounts for **221** trips and **$4,173.78** of **$5,619.86** total sample revenue.
+- **8/8** SQL checks pass; a second `weft run` skips ingest (`0.00s`) and leaves `main.fct_trips` at **262** rows.
+
+## Extending weft
+
+**Add a model** — drop a `.sql` file in `models/`. Its filename becomes `main.<name>`, and `-- depends:` controls ordering automatically (and updates the UI DAG):
+
+```sql
+-- depends: fct_trips
+-- description: daily trip counts and revenue summary
+SELECT
+    pickup_date,
+    count(*)                    AS trips,
+    round(sum(total_amount), 2) AS revenue
+FROM main.fct_trips
+GROUP BY 1
+ORDER BY 1
 ```
-$ python -m pytest tests -q
-................                                                         [100%]
-16 passed in 2.48s
+
+**Add a check** — drop a `.sql` file in `checks/` that returns offending rows:
+
+```sql
+-- name: fct_tip_non_negative
+-- description: no clean trip has a negative tip
+SELECT trip_id, tip_amount FROM main.fct_trips WHERE tip_amount < 0
 ```
 
-The tests cover the parts that are easy to get wrong: a second load of the same
-bytes is skipped while `--force` reloads, a bad timestamp lands in the rejected
-table with the column named, a dependency cycle is refused, `--select` rebuilds
-only what the selection needs, a deliberately broken fact table fails the
-checks, and a flaky task is retried until it works with every attempt logged.
+## Project Layout
 
-## How the pieces fit
-
-**Loading is idempotent by content, not by filename.** `meta.loads` holds the
-SHA-256 of each source; the same bytes are never loaded twice, and a changed
-file replaces the table in one statement rather than appending to it.
-
-**Quality rules quarantine instead of dropping.** `trips_quarantine` holds every
-trip that breaks a rule, with the rule's name, and `fct_trips` is the rest. A
-check asserts that staged = clean + quarantined, so a row can never disappear
-quietly: it either lands in the fact table or it is quarantined with a reason.
-
-**Checks are SQL that must find nothing.** Each file in `checks/` returns the
-rows that break its claim. That makes a new check a two-line file, and it makes
-the failure message the offending rows rather than a boolean.
-
-**Retries are explicit.** Each task has a retry budget and an exponential
-backoff, and `meta.runs` records every attempt with its status and error, so a
-flaky night is visible afterwards rather than only in a log.
-
-## Layout
-
-```
-weft/            the package: warehouse, ingest, models, checks, orchestrator, cli
-models/          SQL models, ordered by their `-- depends:` headers
-checks/          SQL checks, each with a name and a description
-data/            the sample trip file and the zone lookup
-tests/           pytest tests for loading, model order, checks and retries
+```text
+weft/
+  cli.py           command-line interface (ingest, build, check, run, status, ui)
+  warehouse.py     DuckDB connection, schemas (raw, meta), bookkeeping tables
+  ingest.py        SHA-256 idempotent CSV loader with TRY_CAST & reject tables
+  models.py        -- depends: parser, topological sort, cycle check, builder
+  checks.py        zero-row SQL check discovery and runner
+  orchestrator.py  retry loop with exponential backoff and meta.runs logging
+  ui.py            stdlib ThreadingHTTPServer API & static file server
+  ui_static/       offline HTML/CSS/JS workbench (no build step)
+models/            SQL models ordered by -- depends: headers
+checks/            SQL data quality assertions
+data/              sample trip CSV and taxi zone lookup
+tests/             pytest suite (ingest, models, checks, orchestrator, UI API)
+docs/              UI screenshots used in this README
 ```
 
-## What it does not do
-
-- **No cloud warehouse.** It runs on a local DuckDB file. BigQuery, Snowflake
-  and Spark are not wired in, and nothing here pretends to be a cluster.
-- **No dbt.** The model runner is about sixty lines and the models are plain
-  SQL; dbt's materialisations, macros and docs site are not here.
-- **No scheduler.** `run` executes once. There is no Airflow, Dagster or Kestra
-  deployment, no cron, and no backfill by partition.
-- **Full refresh, not incremental.** Every model rebuilds. At this data size
-  that is the right trade, and it stops a half-merged table from looking fine.
-- **No streaming.** Batch files only.
-
-## Run it
+## Testing
 
 ```bash
-python3 -m venv .venv && . .venv/bin/activate
-pip install duckdb pytest
-python -m weft.cli run --warehouse /tmp/weft.duckdb
-python -m weft.cli status --warehouse /tmp/weft.duckdb
 python -m pytest tests -q
 ```
 
-## Licence
+```console
+...................                                                      [100%]
+19 passed in 2.13s
+```
+
+Tests cover idempotent loads, `--force` reloads, uncastable timestamp rejection with column naming, dependency ordering, cycle/missing-dep refusal, upstream `--select`, failing checks on broken fact tables, retry recovery and exhaustion logging, read-only SQL console guards, rolled-back check-break simulations, in-memory `TRY_CAST` testing, and retry simulation.
+
+## What It Intentionally Does Not Do
+
+- **No cloud warehouse.** Runs on a local DuckDB file — no BigQuery, Snowflake, or Spark bindings.
+- **No dbt.** The model runner is ~110 lines of Python over plain SQL; no macros, Jinja, or incremental materialisations.
+- **No scheduler.** `run` executes once; no Airflow, Dagster, cron, or partition backfills.
+- **Full refresh only.** Every selected model rebuilds cleanly via `CREATE OR REPLACE TABLE`.
+- **No streaming.** Batch CSV files only.
+
+## License
 
 MIT. See [LICENSE](LICENSE).
