@@ -35,6 +35,12 @@ def cmd_build(args: argparse.Namespace) -> int:
     return 0
 
 
+def _trip_sample(result: checks_mod.CheckResult) -> str:
+    if not result.sample_trip_ids:
+        return ""
+    return " trip_id: " + ", ".join(map(str, result.sample_trip_ids))
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     con = _connect(args)
     results = checks_mod.run(con, args.checks)
@@ -43,7 +49,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         if result.error is not None:
             status = f"FAILED: {result.error}"
         else:
-            status = "ok" if result.ok else f"FAILED ({result.failures} rows)"
+            status = "ok" if result.ok else f"FAILED ({result.failures} rows){_trip_sample(result)}"
         print(f"{result.name:<28} {status}")
         if not result.ok:
             failed += 1
@@ -61,7 +67,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             details = "; ".join(
                 f"check {c.name} could not run: {c.error}"
                 if c.error is not None
-                else f"{c.name} ({c.failures} rows) {c.description}"
+                else f"{c.name} ({c.failures} rows){_trip_sample(c)} {c.description}"
                 for c in failed
             )
             raise RuntimeError(details)
