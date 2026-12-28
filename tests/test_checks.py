@@ -27,6 +27,43 @@ def test_a_broken_fact_table_is_caught(loaded):
     assert not results["quarantine_reconciles"].ok
 
 
+def test_reconciliation_finds_missing_and_double_counted_trips(loaded, monkeypatch, capsys):
+    missing, both = loaded.execute("SELECT min(trip_id), max(trip_id) FROM main.fct_trips").fetchone()
+    loaded.execute("DELETE FROM main.fct_trips WHERE trip_id = ?", [missing])
+    loaded.execute(
+        "INSERT INTO main.trips_quarantine (trip_id, reason) VALUES (?, 'negative_total')", [both]
+    )
+
+    check = next(c for c in checks_mod.discover(ROOT / "checks") if c.name == "quarantine_reconciles")
+    assert loaded.execute(check.sql).fetchall() == [(missing, 1, 0, 0), (both, 1, 1, 1)]
+
+    monkeypatch.setattr(cli, "_connect", lambda args: loaded)
+    assert cli.main(["check"]) == 1
+    report = " ".join(capsys.readouterr().out.split())
+    assert f"quarantine_reconciles FAILED (2 rows) trip_id: {missing}, {both}" in report
+
+
+def test_reconciliation_catches_duplicate_and_unstaged_ids(loaded):
+    first, last = loaded.execute("SELECT min(trip_id), max(trip_id) FROM main.fct_trips").fetchone()
+    loaded.execute("DELETE FROM main.fct_trips WHERE trip_id = ?", [first])
+    loaded.execute("INSERT INTO main.fct_trips SELECT * FROM main.fct_trips WHERE trip_id = ?", [last])
+    loaded.execute("UPDATE main.trips_quarantine SET trip_id = trip_id + 1000000")
+
+    result = next(r for r in checks_mod.run(loaded, ROOT / "checks") if r.name == "quarantine_reconciles")
+    quarantined = loaded.execute("SELECT count(*) FROM main.trips_quarantine").fetchone()[0]
+    assert result.failures == 2 + 2 * quarantined
+    assert len(result.sample_trip_ids) == 5
+
+
+def test_run_reports_trip_ids_without_dumping_other_columns(tmp_path, capsys):
+    (tmp_path / "example.sql").write_text("SELECT 42 AS trip_id, 'other data' AS detail")
+
+    assert cli.main(["run", "--warehouse", ":memory:", "--checks", str(tmp_path)]) == 1
+    error = capsys.readouterr().err
+    assert "example (1 rows) trip_id: 42" in error
+    assert "other data" not in error
+
+
 def test_an_unknown_zone_is_caught(loaded):
     loaded.execute(
         "INSERT INTO main.fct_trips (trip_id, pickup_at, dropoff_at, total_amount, duration_minutes,"

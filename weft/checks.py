@@ -30,6 +30,7 @@ class CheckResult:
     description: str
     failures: int
     error: str | None = None
+    sample_trip_ids: tuple[int, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -62,9 +63,14 @@ def run(con: duckdb.DuckDBPyConnection, checks_dir: str | pathlib.Path) -> list[
     results: list[CheckResult] = []
     for check in discover(checks_dir):
         try:
-            rows = con.execute(check.sql).fetchall()
+            cur = con.execute(check.sql)
+            rows = cur.fetchall()
         except Exception as exc:  # noqa: BLE001 - a check that cannot run has failed
             results.append(CheckResult(check.name, check.description, 0, error=str(exc)))
         else:
-            results.append(CheckResult(check.name, check.description, len(rows)))
+            # Keep diagnostics bounded and avoid printing arbitrary check columns.
+            sample = ()
+            if rows and cur.description and cur.description[0][0] == "trip_id":
+                sample = tuple(row[0] for row in rows[:5] if isinstance(row[0], int))
+            results.append(CheckResult(check.name, check.description, len(rows), sample_trip_ids=sample))
     return results
