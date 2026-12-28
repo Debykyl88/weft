@@ -59,9 +59,12 @@ def _rows_as_dicts(cursor: duckdb.DuckDBPyConnection) -> tuple[list[str], list[d
     return cols, rows
 
 
-def _rows_as_lists(cursor: duckdb.DuckDBPyConnection) -> tuple[list[str], list[list[Any]]]:
+def _rows_as_lists(
+    cursor: duckdb.DuckDBPyConnection, *, limit: int | None = None
+) -> tuple[list[str], list[list[Any]]]:
     cols = [d[0] for d in (cursor.description or [])]
-    rows = [[_json_safe(val) for val in row] for row in cursor.fetchall()]
+    data = cursor.fetchall() if limit is None else cursor.fetchmany(limit)
+    rows = [[_json_safe(val) for val in row] for row in data]
     return cols, rows
 
 
@@ -977,9 +980,10 @@ class WeftAppState:
             con.execute("BEGIN TRANSACTION")
             try:
                 cur = con.execute(cleaned)
-                cols, rows = _rows_as_lists(cur)
-                truncated = len(rows) > 500
-                rows = rows[:500]
+                limit = 500
+                cols, rows = _rows_as_lists(cur, limit=limit + 1)
+                truncated = len(rows) > limit
+                rows = rows[:limit]
             finally:
                 con.execute("ROLLBACK")
             elapsed_ms = round((time.monotonic() - t0) * 1000, 1)

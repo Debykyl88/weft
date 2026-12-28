@@ -97,6 +97,40 @@ def test_ui_sql_workbench_is_read_only(app):
     assert app.get_overview()["reconciliation"]["clean"] == 262
 
 
+@pytest.mark.parametrize("size", [0, 500, 501, 10_000])
+def test_query_fetches_at_most_one_row_beyond_the_display_limit(app, monkeypatch, size):
+    con = app.con
+
+    class CountingCursor:
+        fetched = 0
+
+        def execute(self, sql):
+            con.execute(sql)
+            self.description = con.description
+            return self
+
+        def fetchall(self):
+            rows = con.fetchall()
+            self.fetched += len(rows)
+            return rows
+
+        def fetchmany(self, count):
+            rows = con.fetchmany(count)
+            self.fetched += len(rows)
+            return rows
+
+    cursor = CountingCursor()
+    with monkeypatch.context() as patch:
+        patch.setattr(app, "con", cursor)
+        result = app.action_query({"sql": f"SELECT i FROM range({size}) t(i) ORDER BY i"})
+
+    assert result["columns"] == ["i"]
+    assert result["rows"] == [[i] for i in range(min(size, 500))]
+    assert result["row_count"] == min(size, 500)
+    assert result["truncated"] is (size > 500)
+    assert cursor.fetched <= 501
+
+
 def test_strip_sql_comments_preserves_quoted_markers():
     sql = "SELECT '--', 'can''t /* split */', \"name--part\", $$-- /* text */$$"
     assert _strip_sql_comments(sql) == sql
