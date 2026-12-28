@@ -14,6 +14,8 @@ from dataclasses import dataclass
 
 import duckdb
 
+SAMPLE_ROWS = 5
+
 HEADER_RE = re.compile(r"^--\s*(?P<key>name|description):\s*(?P<value>.+?)\s*$")
 
 
@@ -59,18 +61,30 @@ def discover(checks_dir: str | pathlib.Path) -> list[Check]:
     return checks
 
 
+def _count_sql(sql: str) -> str:
+    """Wrap a check's SQL so the database counts its rows instead of us."""
+    return f"SELECT count(*) FROM ({sql}) AS failures"
+
+
 def run(con: duckdb.DuckDBPyConnection, checks_dir: str | pathlib.Path) -> list[CheckResult]:
     results: list[CheckResult] = []
     for check in discover(checks_dir):
         try:
-            cur = con.execute(check.sql)
-            rows = cur.fetchall()
+            # Count in the database, then fetch only the rows we might print. A
+            # broken warehouse can make a check return a row per offending trip,
+            # so fetchall() here would put the whole failure set in memory.
+            failures = con.execute(_count_sql(check.sql)).fetchone()[0]
+            sample: tuple[int, ...] = ()
+            if failures:
+                cur = con.execute(check.sql)
+                rows = cur.fetchmany(SAMPLE_ROWS)
+                # Keep diagnostics bounded and avoid printing arbitrary check columns.
+                if cur.description and cur.description[0][0] == "trip_id":
+                    sample = tuple(row[0] for row in rows if isinstance(row[0], int))
         except Exception as exc:  # noqa: BLE001 - a check that cannot run has failed
             results.append(CheckResult(check.name, check.description, 0, error=str(exc)))
         else:
-            # Keep diagnostics bounded and avoid printing arbitrary check columns.
-            sample = ()
-            if rows and cur.description and cur.description[0][0] == "trip_id":
-                sample = tuple(row[0] for row in rows[:5] if isinstance(row[0], int))
-            results.append(CheckResult(check.name, check.description, len(rows), sample_trip_ids=sample))
+            results.append(
+                CheckResult(check.name, check.description, int(failures), sample_trip_ids=sample)
+            )
     return results

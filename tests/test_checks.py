@@ -64,6 +64,47 @@ def test_run_reports_trip_ids_without_dumping_other_columns(tmp_path, capsys):
     assert "other data" not in error
 
 
+def test_check_runner_counts_in_the_database_and_samples_five_rows(tmp_path):
+    (tmp_path / "many.sql").write_text("SELECT i AS trip_id FROM range(1000) t(i)")
+
+    class CountingCursor:
+        def __init__(self, cur, owner):
+            self._cur, self._owner = cur, owner
+            self.description = cur.description
+
+        def fetchone(self):
+            row = self._cur.fetchone()
+            self._owner.rows_fetched += 1 if row is not None else 0
+            return row
+
+        def fetchmany(self, count):
+            rows = self._cur.fetchmany(count)
+            self._owner.rows_fetched += len(rows)
+            return rows
+
+        def fetchall(self):
+            rows = self._cur.fetchall()
+            self._owner.rows_fetched += len(rows)
+            return rows
+
+    class CountingConnection:
+        def __init__(self, con):
+            self._con, self.rows_fetched = con, 0
+
+        def execute(self, sql):
+            return CountingCursor(self._con.execute(sql), self)
+
+    import duckdb
+
+    counting = CountingConnection(duckdb.connect())
+    results = checks_mod.run(counting, tmp_path)
+
+    assert len(results) == 1
+    assert results[0].failures == 1000
+    assert results[0].sample_trip_ids == (0, 1, 2, 3, 4)
+    assert counting.rows_fetched <= 6
+
+
 def test_an_unknown_zone_is_caught(loaded):
     loaded.execute(
         "INSERT INTO main.fct_trips (trip_id, pickup_at, dropoff_at, total_amount, duration_minutes,"
